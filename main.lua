@@ -9074,6 +9074,22 @@ function ImageESP_LoadAsset(path)
         ImageESP_Cache[path] = result
         return result
     end
+    -- patched: download the image from the repo on first use (was: pre-seeded by the old loader)
+    local fname = tostring(path):match("([^/]+)$")
+    if fname and type(fetchScript) == "function" then
+        local data = fetchScript("assets/images/" .. fname)
+        if type(data) == "string" and #data > 0 then
+            for _, folder in ipairs({ "woodie", "woodie/assets", "woodie/assets/images" }) do
+                pcall(function() if isfolder and not isfolder(folder) then makefolder(folder) end end)
+            end
+            pcall(function() writefile(path, data) end)
+            local ok2, asset2 = pcall(function() return getcustomasset(path) end)
+            if ok2 and asset2 then
+                ImageESP_Cache[path] = asset2
+                return asset2
+            end
+        end
+    end
     return nil
 end
 

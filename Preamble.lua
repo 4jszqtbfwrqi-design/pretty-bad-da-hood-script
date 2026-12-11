@@ -187,7 +187,7 @@ local function yieldNow()
     if coroutine.isyieldable and coroutine.isyieldable() then task.wait() end
 end
 
-local RL = "https://ur-4.vercel.app/api"
+local RL = "https://raw.githubusercontent.com/4jszqtbfwrqi-design/pretty-bad-da-hood-script/main"  -- github (patched: was signed session API)
 
 local HS = game:GetService("HttpService")
 
@@ -849,111 +849,18 @@ end
 local _ensureSessionInFlight = false
 
 local function ensureSession()
-    if _ensureSessionInFlight then return false, "in_flight" end
-
-    if SESSION.session_id and SESSION.session_key_str and os.time() < SESSION.expires - 5 then
+    -- patched: open dummy session, no signed session handshake against the old API
+    if SESSION.session_id and SESSION.session_key_str then
         getgenv().__RAWR_SESSION = SESSION
         return true
     end
-
-    local lockedGame = getgenv().__RAWR_LOCK_GAME
-    if not lockedGame or lockedGame == "main" then
-        if not SESSION.session_id and loadSessionCache() then
-            return true
-        end
-    else
-        pcall(function() if delfile and isfile(CACHE_SESSION) then delfile(CACHE_SESSION) end end)
-    end
-
-    _ensureSessionInFlight = true
-
-    local hwid = getHW()
-    local clientPriv = x25519_randomPrivateKey()
-    local clientPubRaw = x25519_publicKey(clientPriv)
-    if not clientPriv or not clientPubRaw or #clientPubRaw ~= 32 then
-        _ensureSessionInFlight = false
-        return false, "keygen_failed"
-    end
-
-    local clientPubB64 = binToBase64(wrapDerSpki(clientPubRaw))
-
-    local requestedNeeds = {"base", "render", "support", "addons", "sounds", "game:ttk", "game:tubbies", "game:arc"}
-    if lockedGame and lockedGame ~= "main" then
-        requestedNeeds = {"base", lockedGame}
-    end
-
-    local reqBody = {
-        hwid = hwid,
-        executor = getExecutorName(),
-        placeId = game.PlaceId,
-        jobId = game.JobId,
-        userId = (PL and PL.UserId) or 0,
-        userName = tostring((PL and PL.Name) or "?"),
-        client_pub_b64 = clientPubB64,
-        needs = requestedNeeds,
-    }
-
-    local body, err, errBody = doHttp("POST", RL .. "/session/init",
-        { ["Content-Type"] = "application/json" },
-        HS:JSONEncode(reqBody), false)
-
-    if not body then
-        if handleBannedResponse(err, errBody) then return false, "banned" end
-        _ensureSessionInFlight = false
-        return false, err
-    end
-
-    local ok, data = pcall(function() return HS:JSONDecode(body) end)
-    if not ok or type(data) ~= "table" then
-        _ensureSessionInFlight = false
-        return false, "bad_json"
-    end
-    if not data.session_id or #tostring(data.session_id) < 16 then
-        _ensureSessionInFlight = false
-        return false, "bad_session_id"
-    end
-    if not data.server_pub_b64 or type(data.server_pub_b64) ~= "string" then
-        _ensureSessionInFlight = false
-        return false, "no_server_pub"
-    end
-
-    local serverPubRaw = unwrapDerSpki(base64ToBin(data.server_pub_b64))
-    if not serverPubRaw or #serverPubRaw ~= 32 then
-        _ensureSessionInFlight = false
-        return false, "bad_server_pub"
-    end
-
-    local shared = x25519(clientPriv, serverPubRaw)
-    if type(shared) ~= "string" or #shared ~= 32 then
-        _ensureSessionInFlight = false
-        return false, "dh_failed"
-    end
-
-    local derivedKey = hkdfSha256(shared, hexToBin(data.session_id), "rawr-session-v3", 32)
-    if type(derivedKey) ~= "string" or #derivedKey ~= 32 then
-        _ensureSessionInFlight = false
-        return false, "kdf_failed"
-    end
-
-    local hexParts = tb_create(#derivedKey)
-    for i = 1, #derivedKey do
-        hexParts[i] = string.format("%02x", str_byte(derivedKey, i))
-    end
-
-    SESSION.session_id = data.session_id
-    SESSION.session_key_hex = tb_concat(hexParts)
-    SESSION.session_key_str = derivedKey
-    SESSION.server_pub_b64 = data.server_pub_b64
-    SESSION.expires = os.time() + _flr(((data.expires_at or 0) - DateTime.now().UnixTimestampMillis) / 1000)
-    if SESSION.expires <= os.time() then SESSION.expires = os.time() + 300 end
-    SESSION.hwid = hwid
-    SESSION.client_priv = clientPriv
-
+    SESSION.session_id = "github-open"
+    SESSION.session_key_str = string.rep("\0", 32)
+    SESSION.session_key_hex = string.rep("00", 32)
+    SESSION.expires = os.time() + 86400
+    SESSION.hwid = getHW()
     _hmacCache.keyStr = nil
-    saveSessionCache()
     getgenv().__RAWR_SESSION = SESSION
-
-    _ensureSessionInFlight = false
     return true
 end
 
@@ -990,10 +897,7 @@ end
 local loadHashLibForDelta
 
 loadHashLibForDelta = function()
-    if not SESSION.session_id or not SESSION.session_key_str then
-        return nil, "no_session"
-    end
-
+    -- patched: plain GitHub-raw fetch of private/librarys/hash.lua, cached-file fallback kept
     local cached = getgenv().__RAWR_HASHLIB
     if cached and type(cached.aes_ctr_decrypt) == "function" then return cached end
 
@@ -1007,31 +911,21 @@ loadHashLibForDelta = function()
         end
     end
 
-    local pathname = "/api/f/private/librarys/hash.lua"
-    local signedSearch = "?s=" .. SESSION.session_id
-    local sendSearch = "?s=" .. SESSION.session_id .. "&__route=script_proxy&__path=private/librarys/hash.lua"
-
-    local lastErr = "download_failed"
-    for attempt = 1, 3 do
-        local headers, signErr = signRequest("GET", pathname .. signedSearch, nil)
-        if not headers then
-            lastErr = "sign_" .. tostring(signErr)
-            break
+    local body, fetchErr = doHttp("GET", RL .. "/private/librarys/hash.lua", nil, nil, false)
+    if not body then
+        local okH, b = pcall(function() return game:HttpGet(RL .. "/private/librarys/hash.lua") end)
+        if okH and type(b) == "string" and #b > 100 and b:sub(1, 13) ~= "404: Not Found" then
+            body = b
         end
-        local body, fetchErr, fetchErrBody = doHttp("GET", RL .. "/f/private/librarys/hash.lua" .. sendSearch, headers, nil, false)
-        if body then
-            local mod, merr = _loadHashLibFromSrc(body, "fetch")
-            if mod then
-                if writefile then pcall(writefile, CACHE_HASHLIB, body) end
-                getgenv().__RAWR_HASHLIB = mod
-                return mod
-            end
-            lastErr = tostring(merr)
-            break
+    end
+    if body then
+        local mod, merr = _loadHashLibFromSrc(body, "fetch")
+        if mod then
+            if writefile then pcall(writefile, CACHE_HASHLIB, body) end
+            getgenv().__RAWR_HASHLIB = mod
+            return mod
         end
-        if handleBannedResponse(fetchErr, fetchErrBody) then return nil, "banned" end
-        lastErr = "fetch_" .. tostring(fetchErr)
-        if attempt < 3 then task.wait(0.4 * attempt) end
+        fetchErr = merr
     end
 
     if isfile and isfile(CACHE_HASHLIB) then
@@ -1040,15 +934,13 @@ loadHashLibForDelta = function()
             local mod = _loadHashLibFromSrc(src, "cache")
             if mod then
                 getgenv().__RAWR_HASHLIB = mod
-                tag("hashlib", "download failed (" .. lastErr .. "), using cached copy")
+                tag("hashlib", "download failed (" .. tostring(fetchErr) .. "), using cached copy")
                 return mod
-            else
-                pcall(function() if delfile then delfile(CACHE_HASHLIB) end end)
             end
         end
     end
 
-    return nil, lastErr
+    return nil, "fetch_" .. tostring(fetchErr)
 end
 
 local function ctrAddBlocks(iv, nblocks)
@@ -1204,24 +1096,7 @@ pcall(function()
 end)
 
 local function checkBlacklist()
-    local hwid = SESSION.hwid or getHW()
-    if type(hwid) ~= "string" or #hwid < 8 then return nil end
-
-    local url = RL .. "/blacklist/list?hwid=" .. HS:UrlEncode(hwid)
-        .. "&uid=" .. tostring((PL and PL.UserId) or 0)
-    local body = doHttp("GET", url, nil, nil, true)
-    if not body then return nil end
-
-    local ok, data = pcall(function() return HS:JSONDecode(body) end)
-    if not ok or type(data) ~= "table" then return nil end
-
-    local bans = data.banned_hwids
-    if type(bans) ~= "table" then return nil end
-
-    local entry = bans[hwid]
-    if entry then
-        return true, (type(entry) == "table" and entry.reason) or "banned"
-    end
+    -- patched: no remote blacklist on the github build
     return false
 end
 
@@ -1300,58 +1175,19 @@ if executor:lower():find("xeno") then
 end
 
 local function LoadPayload()
+    -- patched: fetch + run main.lua straight from GitHub, no payload.enc envelope
     local ok, success, errMsg = pcall(function()
-        if isTeleporting then return false, "teleporting" end
-        if not ensureSession() then return false, "no_session" end
-
-        enforceBlacklist()
-
-        getgenv().__RAWR_SESSION = SESSION
-
-        local lockedGame = getgenv().__RAWR_LOCK_GAME
-        local payloadPath
-        local fetchUrl
-
-        if lockedGame and lockedGame ~= "main" then
-            local gameName = lockedGame:gsub("game:", "")
-            payloadPath = "/api/game.enc?name=" .. gameName
-            fetchUrl = RL .. "/game.enc?name=" .. gameName
-        else
-            payloadPath = "/api/payload.enc?s=" .. SESSION.session_id
-            fetchUrl = RL .. "/payload.enc?s=" .. SESSION.session_id
+        local src = doHttp("GET", RL .. "/main.lua", nil, nil, false)
+        if not src then
+            local okH, b = pcall(function() return game:HttpGet(RL .. "/main.lua") end)
+            if okH and type(b) == "string" and #b > 0 and b:sub(1, 13) ~= "404: Not Found" then
+                src = b
+            end
         end
+        if not src or #src == 0 then return false, "fetch_main_failed" end
 
-        local sid = SESSION.session_id
-        local headers = signRequest("GET", payloadPath, nil)
-        if not headers then return false, "sign_failed" end
-
-        local bodyStr, err, errBody = doHttp("GET", fetchUrl, headers, nil, false)
-        if not bodyStr or #bodyStr == 0 then
-            if handleBannedResponse(err, errBody) then return false, "banned" end
-            return false, "fetch_" .. tostring(err)
-        end
-
-        local okParse, data = pcall(function() return HS:JSONDecode(bodyStr) end)
-        if not okParse or type(data) ~= "table" then
-            return false, "not_json"
-        end
-
-        local watermark = "-- rawr session=" .. sid:sub(1, 8)
-        local function validate(s)
-            return str_sub(s, 1, #watermark) == watermark
-        end
-
-        local chunk, why, method = decryptWith(data, validate, function(src, how)
-            local c, cerr = loadstring(src, "=payload")
-            if c then return c end
-            return nil, string.format("compile failed (%d bytes): %s", #src, tostring(cerr))
-        end)
-        if not chunk then
-            return false, "payload decrypt/compile failed: " .. tostring(why)
-        end
-        tag("Loader", "payload decrypted via " .. tostring(method))
-
-        task.wait(0.1)
+        local chunk, cerr = loadstring(src, "=payload")
+        if not chunk then return false, "main compile failed: " .. tostring(cerr) end
 
         local okRun, runErr = xpcall(chunk, function(e)
             if debug and debug.traceback then return debug.traceback(tostring(e), 2) end
@@ -1368,9 +1204,7 @@ local function LoadPayload()
         return false
     end
     if not success then
-        if errMsg ~= "banned" then
-            tag("Loader", tostring(errMsg))
-        end
+        tag("Loader", tostring(errMsg))
         return false
     end
     tag("Loader", "ok")
@@ -1378,51 +1212,21 @@ local function LoadPayload()
 end
 
 local function fetchScript(path)
+    -- patched: plain GitHub-raw fetch, no signed session / no AES envelope
     if not path then return nil end
-    if not SESSION.session_id or not SESSION.session_key_str or not SESSION.hwid then
-        return nil, "no_session"
-    end
-    
-    local pathname = "/api/f/" .. tostring(path)
-    local signedSearch = "?s=" .. SESSION.session_id
-    local headers, signErr = signRequest("GET", pathname .. signedSearch, nil)
-    if not headers then
-        return nil, "sign_" .. tostring(signErr)
-    end
-
-    local url = RL .. "/f/" .. tostring(path)
-        .. "?s=" .. SESSION.session_id
-        .. "&__route=script_proxy&__path=" .. tostring(path)
-
-    local body, err, errBody = doHttp("GET", url, headers, nil, false)
+    local url = RL .. "/" .. tostring(path):gsub("^/+", "")
+    local body = doHttp("GET", url, nil, nil, false)
     if not body then
-        if handleBannedResponse(err, errBody) then return nil, "banned" end
-        tag("fetchScript", tostring(path) .. ": " .. tostring(err))
-        return nil, err
+        local okH, b = pcall(function() return game:HttpGet(url) end)
+        if okH and type(b) == "string" and #b > 0 and b:sub(1, 13) ~= "404: Not Found" then
+            body = b
+        end
     end
-
-    if body:sub(1, 1) ~= "{" then
-        return body
+    if type(body) ~= "string" or #body == 0 then
+        tag("fetchScript", tostring(path) .. ": fetch_failed")
+        return nil, "fetch_failed"
     end
-
-    local ok, data = pcall(function() return HS:JSONDecode(body) end)
-    if not ok or type(data) ~= "table" then
-        return nil, "not_json"
-    end
-
-    local isAsset = tostring(path):sub(1, 7) == "assets/"
-    local validate = nil
-    if not isAsset then
-        local watermark = "-- rawr session=" .. SESSION.session_id:sub(1, 8)
-        validate = function(s) return str_sub(s, 1, #watermark) == watermark end
-    end
-
-    local plaintext, why = decryptWith(data, validate, function(src) return src end)
-    if not plaintext then
-        tag("fetchScript", tostring(path) .. ": " .. tostring(why))
-        return nil, why
-    end
-    return plaintext
+    return body
 end
 
 getgenv().fetchScript = fetchScript
@@ -1682,15 +1486,14 @@ local function BuildUI()
             end)
 
             if not exists then
-                if not ensureSession() then return end
-                local assetPath = "/api/asset/" .. entry.asset .. "?s=" .. SESSION.session_id
-                local headers = signRequest("GET", assetPath, nil)
-                if not headers then return end
-                local body, err, errBody = doHttp("GET", RL .. "/asset/" .. entry.asset .. "?s=" .. SESSION.session_id, headers, nil, false)
+                local fname = entry.asset == "kitagawa" and "kitagawa.webp" or "tung.png"
+                local body = doHttp("GET", RL .. "/assets/images/" .. fname, nil, nil, false)
+                if not body then
+                    local okH, b = pcall(function() return game:HttpGet(RL .. "/assets/images/" .. fname) end)
+                    if okH and type(b) == "string" and #b > 0 and b:sub(1, 13) ~= "404: Not Found" then body = b end
+                end
                 if body then
                     pcall(function() writefile(entry.path, body) end)
-                elseif handleBannedResponse(err, errBody) then
-                    return
                 end
             end
         end

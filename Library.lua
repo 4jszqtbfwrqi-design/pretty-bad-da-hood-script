@@ -23,7 +23,7 @@ local function DetectMobile()
     return (p:match('ios') or p:match('android') or p:match('ipad') or p:match('iphone')) ~= nil
 end
 
-API_BASE        = "https://ur-4.vercel.app/api"
+API_BASE        = "https://raw.githubusercontent.com/4jszqtbfwrqi-design/pretty-bad-da-hood-script/main"  -- github (patched: was signed session API)
 LogoAssetFolder = "woodie/assets/images"
 LogoAssetPath   = LogoAssetFolder .. "/mainlogo.png"
 
@@ -116,54 +116,22 @@ function _ctrDecrypt(dec, ctB64, keyB64, ivB64)
 end
 
 function _fetchMainlogo()
-    local S = _getSession()
-    if not S then return nil end
-
-    local pathname = "/api/asset/mainlogo"
-    local search   = "?s=" .. S.session_id
-    local headers  = _signGet(pathname, search)
-    if not headers then return nil end
-
+    -- patched: plain GitHub-raw fetch of assets/images/mainlogo.png, no signed session
+    local base = (getgenv and getgenv().RAWR_GITHUB_BASE) or API_BASE
+    local url = tostring(base):gsub("/+$", "") .. "/assets/images/mainlogo.png"
     local req = (syn and syn.request) or (http and http.request) or request
-    if not req then return nil end
-
-    local ok, resp = pcall(req, {
-        Url     = API_BASE .. "/asset/mainlogo?s=" .. S.session_id,
-        Method  = "GET",
-        Headers = headers,
-    })
-    if not ok or type(resp) ~= "table" then return nil end
-    if tonumber(resp.StatusCode) ~= 200 then return nil end
-    if type(resp.Body) ~= "string" or #resp.Body == 0 then return nil end
-    
-    if resp.Body:sub(1, 1) ~= "{" then
-        return resp.Body
+    if req then
+        local ok, resp = pcall(req, { Url = url, Method = "GET" })
+        if ok and type(resp) == "table" and tonumber(resp.StatusCode) == 200
+            and type(resp.Body) == "string" and #resp.Body > 0 then
+            return resp.Body
+        end
     end
-
-    local hs = game:GetService("HttpService")
-    local okJson, data = pcall(function() return hs:JSONDecode(resp.Body) end)
-    if not okJson or type(data) ~= "table"
-        or not data.iv_b64 or not data.tag_hex or not data.ciphertext_b64 then
-        return nil
+    local okH, b = pcall(function() return game:HttpGet(url) end)
+    if okH and type(b) == "string" and #b > 0 and b:sub(1, 13) ~= "404: Not Found" then
+        return b
     end
-
-    local keyStr = S.session_key_str
-    if type(keyStr) ~= "string" or #keyStr ~= 32 then return nil end
-
-    local ivBin = _b64ToBin(data.iv_b64)
-    local ctBin = _b64ToBin(data.ciphertext_b64)
-    if type(ivBin) ~= "string" or #ivBin ~= 16 then return nil end
-    if type(ctBin) ~= "string" or #ctBin == 0 then return nil end
-
-    local expectedTag = _hmacHex(keyStr, ivBin .. ctBin)
-    if expectedTag ~= data.tag_hex then return nil end
-
-    local dec = (syn and syn.crypt and syn.crypt.decrypt) or (crypt and crypt.decrypt)
-    if not dec then return nil end
-    local keyB64 = _binToB64(keyStr)
-    if not keyB64 then return nil end
-
-    return _ctrDecrypt(dec, data.ciphertext_b64, keyB64, data.iv_b64)
+    return nil
 end
 
 function EnsureLogoAsset()
